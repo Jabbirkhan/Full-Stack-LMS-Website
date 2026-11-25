@@ -13,54 +13,51 @@ const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173"; // Repl
 // global variables
 const currency = 'USD'
 
+
 const createStripeSession = async (enrollment) => {
-    // Stripe Checkout's line_items must be an array
-    // each line item must include a quantity
-    const line_items = enrollment.map((item) => ({
-        price_data: {
-            currency: currency,
-            product_data: {
-                name: item.title
-            },
-            unit_amount: Math.round(item.price * 100), // Stripe requires amount in cents
-        },
-        quantity: 1,
-    }));
+  const amount = Number(enrollment.amount);
 
-    line_items.push({
-        price_data: {
-            currency: currency,
-            product_data: {
-                name: "Delivery Charges"
-            },
-            unit_amount: deliveryCharge * 100, // Stripe requires amount in cents
-        },
-        quantity: 1,
-    })
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Invalid enrollment amount");
+  }
 
-    return stripe.checkout.sessions.create(
-        {
-            mode: "payment",
-            line_items,
-            success_url: `${frontendUrl}/verify?success=true&enrollmentId=${enrollment._id}`,
-            cancel_url: `${frontendUrl}/verify?canceled=true&enrollmentId=${enrollment._id}`,
-            // Metadata for the Checkout Session.
-            metadata: {
-                enrollmentId: enrollment._id.toString(),
-                userId: req.user._id.toString(),
-            },
-            // Metadata for the PaymentIntent used by our webhook.
-            payment_intent_data: {
-                metadata: {
-                    enrollmentId: enrollment._id.toString(),
-                    userId: req.user._id.toString(),
-                },
-            },
+  const line_items = [
+    {
+      price_data: {
+        currency,
+        product_data: {
+          name: "LMS Course Enrollment",
         },
-        {
-            idempotencyKey: `checkout-session-${enrollment._id}`,
-        }
-    );
+        unit_amount: Math.round(amount * 100),
+      },
+      quantity: 1,
+    },
+  ];
+
+  return stripe.checkout.sessions.create(
+    {
+      mode: "payment",
+      line_items,
+
+      success_url: `${frontendUrl}/verify?success=true&enrollmentId=${enrollment._id}`,
+      cancel_url: `${frontendUrl}/verify?canceled=true&enrollmentId=${enrollment._id}`,
+
+      metadata: {
+        enrollmentId: enrollment._id.toString(),
+        userId: enrollment.studentId.toString(),
+      },
+
+      payment_intent_data: {
+        metadata: {
+          enrollmentId: enrollment._id.toString(),
+          userId: enrollment.studentId.toString(),
+        },
+      },
+    },
+    {
+      idempotencyKey: `checkout-session-${enrollment._id}`,
+    }
+  );
 };
 
 // Student can enroll in a course
@@ -72,15 +69,26 @@ const createEnrollment = async (req, res) => {
         const id = req.student._id;
 
         if (!paymentMethod) {
-            return res.status(400).json({ success: false, mesaage: "Payment method is missing!" });
+            return res.status(400).json({ success: false, message: "Payment method is missing!" });
         }
 
         if (!mongoose.Types.ObjectId.isValid(courseId)) {
             return res.status(400).json({ success: false, message: "Invalid course id" });
         }
 
-        if (!idempotencyKey) {
-            return res.status(400).json({ success: false, message: "A valid idempotency UUID is required" });
+        const isValidUUID =
+            typeof idempotencyKey === "string" &&
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+                idempotencyKey,
+            );
+
+        if (!isValidUUID) {
+            return res
+                .status(400)
+                .json({
+                    success: false,
+                    message: "A valid idempotency UUID is required",
+                });
         }
 
         const existingEnrollment = await Enrollment.findOne({
@@ -143,25 +151,25 @@ const handlePaymentIntent = async (paymentIntentId, payment) => {
 
     const { enrollmentId, userId } = paymentIntent.metadata;
     if (!enrollmentId || !userId) {
-        return res.json({ success: false, message: "Payment metadata is missing" });
+        throw new Error("Payment metadata is missing");
     }
     const enrollment = await Enrollment.findOne({
         _id: enrollmentId,
         userId,
     });
     if (!enrollment) {
-        return res.json({ success: false, message: "Enrollment not found" });
+        throw new Error("Enrollment not found");
     }
     // Never mark an order paid unless Stripe confirms it.
     if (payment && paymentIntent.status !== "succeeded") {
-        return res.json({ success: false, message: "Payment is not successfull" });
+        throw new Error("Payment is not successful");
     }
     if (payment && (paymentIntent.currency !== currency || paymentIntent.amount_received !== Math.round(enrollment.amount * 100))) {
-        return res.json({ success: false, message: "Payment amount or currency mismatch" });
+        throw new Error("Payment amount or currency mismatch");
     }
     // Never downgrade a paid order.
     if (enrollment.payment) {
-        return;
+        throw new Error("Enrollment is already marked as paid");
     }
     enrollment.payment = payment;
     await enrollment.save();
