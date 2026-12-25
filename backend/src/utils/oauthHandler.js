@@ -7,10 +7,6 @@ const oAuthHandler = async ({ provider, providerId, name, email, avatar }) => {
     student = await Student.findOne({ providerId, provider });
 
     if (student) {
-        student.name = name;
-        student.avatar = avatar;
-        await student.save();
-
         return student;
     }
 
